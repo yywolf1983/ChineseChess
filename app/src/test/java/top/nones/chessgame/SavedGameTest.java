@@ -174,6 +174,94 @@ public class SavedGameTest {
     }
 
     @Test
+    public void buildInfoSetRestoresMoveCounters() {
+        SavedGame g = pvmGame();
+        int[][] b1 = initialBoard();
+        b1[3][4] = 0;
+        b1[4][4] = 14;
+        int[][] b2 = SavedGame.copyBoard(b1);
+        b2[6][0] = 0;
+        b2[5][0] = 7;
+        int[][] b3 = SavedGame.copyBoard(b2);
+        b3[0][0] = 0;
+        b3[1][0] = 12;
+        g.steps.add(new SavedGame.Step(b1, false));
+        g.steps.add(new SavedGame.Step(b2, true));
+        g.steps.add(new SavedGame.Step(b3, false));
+        g.totalMoves = 5;
+        g.peaceRound = 4;
+        g.board = SavedGame.copyBoard(b3);
+        g.redToMove = false;
+
+        InfoSet set = g.buildInfoSet(null, g.buildChessInfo(null));
+        assertEquals(3, set.preInfo.size());
+        // baseMoves = 5 - (3-1) = 3 → 各步总步数 3/4/5
+        assertEquals(3, set.preInfo.get(0).totalMoves);
+        assertEquals(4, set.preInfo.get(1).totalMoves);
+        assertEquals(5, set.preInfo.get(2).totalMoves);
+        // peaceRound 倒推：4-(2-i) → 2/3/4
+        assertEquals(2, set.preInfo.get(0).peaceRound);
+        assertEquals(3, set.preInfo.get(1).peaceRound);
+        assertEquals(4, set.preInfo.get(2).peaceRound);
+    }
+
+    @Test
+    public void buildInfoSetRestoresEvalHistoryPrefix() {
+        SavedGame g = pvmGame();
+        int[][] b1 = initialBoard();
+        b1[3][4] = 0;
+        b1[4][4] = 14;
+        int[][] b2 = SavedGame.copyBoard(b1);
+        b2[6][0] = 0;
+        b2[5][0] = 7;
+        int[][] b3 = SavedGame.copyBoard(b2);
+        b3[0][0] = 0;
+        b3[1][0] = 12;
+        g.steps.add(new SavedGame.Step(b1, false));
+        g.steps.add(new SavedGame.Step(b2, true));
+        g.steps.add(new SavedGame.Step(b3, false));
+        g.totalMoves = 3;
+        g.evalHistory.add(10);
+        g.evalHistory.add(20);
+        g.evalHistory.add(30);
+        g.board = SavedGame.copyBoard(b3);
+        g.redToMove = false;
+
+        InfoSet set = g.buildInfoSet(null, g.buildChessInfo(null));
+        assertEquals(1, set.preInfo.get(0).evalHistory.size());
+        assertEquals(2, set.preInfo.get(1).evalHistory.size());
+        assertEquals(3, set.preInfo.get(2).evalHistory.size());
+        assertEquals(10, set.preInfo.get(0).currentEvaluation);
+        assertEquals(30, set.preInfo.get(2).currentEvaluation);
+    }
+
+    @Test
+    public void buildInfoSetRebuildsRecentPositionHistory() {
+        SavedGame g = pvmGame();
+        int[][] b1 = initialBoard();
+        b1[3][4] = 0;
+        b1[4][4] = 14;
+        int[][] b2 = SavedGame.copyBoard(b1);
+        b2[6][0] = 0;
+        b2[5][0] = 7;
+        // b3 回到 b1 的局面（不同轮次）→ 第三步应看到同一棋盘的两个不同轮次局面
+        int[][] b3 = SavedGame.copyBoard(b1);
+        g.steps.add(new SavedGame.Step(b1, false));
+        g.steps.add(new SavedGame.Step(b2, true));
+        g.steps.add(new SavedGame.Step(b3, false));
+        g.totalMoves = 3;
+        g.board = SavedGame.copyBoard(b3);
+        g.redToMove = false;
+
+        InfoSet set = g.buildInfoSet(null, g.buildChessInfo(null));
+        ChessInfo third = set.preInfo.get(2);
+        String hash = ChessInfo.positionHashOf(b3, false);
+        // b1 与 b3 是同一棋盘、同一行棋方：前缀里该局面出现 2 次，
+        // 这正是「三次重复」判定需要的计数基线（旧实现只记自身 1 次）
+        assertEquals(Integer.valueOf(2), third.positionHistory.get(hash));
+    }
+
+    @Test
     public void buildInfoSetDoesNotDuplicateCurrentBoard() {
         SavedGame g = pvmGame();
         int[][] step1 = initialBoard();

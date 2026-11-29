@@ -1622,44 +1622,54 @@ public class PvMActivity extends AppCompatActivity implements View.OnTouchListen
 
     public Info.SavedGame snapshotGame(long turnElapsedMs) {
         if (chessInfo == null || chessInfo.piece == null) return null;
-        Info.SavedGame g = new Info.SavedGame();
-        g.mode = Info.SavedGame.MODE_PVM;
-        g.savedAt = System.currentTimeMillis();
-        g.board = Info.SavedGame.copyBoard(chessInfo.piece);
-        g.redToMove = chessInfo.IsRedGo;
-        g.status = chessInfo.status;
-        g.winner = chessInfo.winner;
-        g.peaceRound = chessInfo.peaceRound;
-        g.totalMoves = chessInfo.totalMoves;
-        if (chessInfo.prePos != null && chessInfo.curPos != null) {
-            g.hasLastMove = true;
-            g.preX = chessInfo.prePos.x;
-            g.preY = chessInfo.prePos.y;
-            g.curX = chessInfo.curPos.x;
-            g.curY = chessInfo.curPos.y;
-        }
-        g.evalHistory = new java.util.ArrayList<>(chessInfo.getEvalSnapshot());
-
-        if (infoSet != null && infoSet.preInfo != null) {
-            for (ChessInfo ci : infoSet.preInfo) {
-                if (ci == null || ci.piece == null) continue;
-                g.steps.add(new Info.SavedGame.Step(Info.SavedGame.copyBoard(ci.piece), ci.IsRedGo));
+        // 与 AI 落子（executeAIMove 持同一把棋局锁）串行：
+        // 否则遍历 preInfo 时可能被并发 pushInfo 打断（Vector 迭代器 fail-fast → CME，本次存档丢失）
+        synchronized (chessInfo.getLock()) {
+            Info.SavedGame g = new Info.SavedGame();
+            g.mode = Info.SavedGame.MODE_PVM;
+            g.savedAt = System.currentTimeMillis();
+            g.board = Info.SavedGame.copyBoard(chessInfo.piece);
+            g.redToMove = chessInfo.IsRedGo;
+            // status=3 是「对话框暂停态」（和棋确认/强制变着），本质仍是进行中：
+            // 归一到 1 保存，避免切后台被当成终局清档
+            g.status = chessInfo.status == 2 ? 2 : 1;
+            g.winner = chessInfo.winner;
+            g.peaceRound = chessInfo.peaceRound;
+            g.totalMoves = chessInfo.totalMoves;
+            if (chessInfo.prePos != null && chessInfo.curPos != null) {
+                g.hasLastMove = true;
+                g.preX = chessInfo.prePos.x;
+                g.preY = chessInfo.prePos.y;
+                g.curX = chessInfo.curPos.x;
+                g.curY = chessInfo.curPos.y;
             }
-        }
-        // 上限 200 手：只影响可悔棋深度，不影响继续对局
-        final int maxSteps = 200;
-        if (g.steps.size() > maxSteps) {
-            g.steps = new java.util.ArrayList<>(g.steps.subList(g.steps.size() - maxSteps, g.steps.size()));
-        }
+            g.evalHistory = new java.util.ArrayList<>(chessInfo.getEvalSnapshot());
 
-        g.redTimeMs = redTime;
-        g.blackTimeMs = blackTime;
-        g.turnElapsedMs = Math.max(0, turnElapsedMs);
-        g.gameMode = gameMode;
-        g.setupFen = notationManager != null ? notationManager.getSetupFEN() : null;
-        g.forceVariation = setting != null && setting.forceVariation;
-        return g;
+            if (infoSet != null && infoSet.preInfo != null) {
+                for (ChessInfo ci : infoSet.preInfo) {
+                    if (ci == null || ci.piece == null) continue;
+                    g.steps.add(new Info.SavedGame.Step(Info.SavedGame.copyBoard(ci.piece), ci.IsRedGo));
+                }
+            }
+            // 上限 200 手：只影响可悔棋深度，不影响继续对局
+            final int maxSteps = 200;
+            if (g.steps.size() > maxSteps) {
+                g.steps = new java.util.ArrayList<>(g.steps.subList(g.steps.size() - maxSteps, g.steps.size()));
+            }
+
+            g.redTimeMs = redTime;
+            g.blackTimeMs = blackTime;
+            g.turnElapsedMs = Math.max(0, turnElapsedMs);
+            g.gameMode = gameMode;
+            g.setupFen = notationManager != null ? notationManager.getSetupFEN() : null;
+            g.forceVariation = setting != null && setting.forceVariation;
+            return g;
+        }
     }
+
+    /** 每手异步存档的最小间隔：极快连走（双机对战/连点）时合并写，减少写放大 */
+    private static final long AUTO_SAVE_MIN_INTERVAL_MS = 800;
+    private long lastAutoSaveAt = 0;
 
     /** onPause 存档：先取本回合用时，再 stopTurnTimer（后者会把 start 置 0） */
     private void saveGameOnPause() {
@@ -1667,14 +1677,15 @@ public class PvMActivity extends AppCompatActivity implements View.OnTouchListen
         // 摆棋中途不存档：此时棋盘是半成品，恢复出来没有意义
         if (chessInfo.IsSetupMode) return;
         try {
-            if (chessInfo.status != 1) {
-                // 终局 / 暂停态不产生可恢复存档：清掉上一步留下的档，
-                // 避免重进时回到“终局之前”继续下棋
+            // 只有真正的终局（status==2）才清档；
+            // status==3 是对话框暂停态，快照已归一为进行中，必须照常保存
+            if (chessInfo.status == 2) {
                 Utils.GameSaver.clear(Info.SavedGame.MODE_PVM);
                 return;
             }
             Info.SavedGame g = snapshotGame(currentTurnElapsed());
             stopTurnTimer();
+            lastAutoSaveAt = System.currentTimeMillis();
             Utils.GameSaver.saveSync(Info.SavedGame.MODE_PVM, g);
         } catch (Throwable t) {
             LogUtils.w("PvMActivity", "保存对局失败: " + t.getMessage());
@@ -1686,12 +1697,18 @@ public class PvMActivity extends AppCompatActivity implements View.OnTouchListen
         if (chessInfo == null || chessInfo.piece == null) return;
         // 摆棋中途不存档（棋盘是半成品）
         if (chessInfo.IsSetupMode) return;
-        if (chessInfo.status != 1) {
+        if (chessInfo.status == 2) {
             clearSavedGame();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastAutoSaveAt < AUTO_SAVE_MIN_INTERVAL_MS) {
+            // 距上次写盘太近：本次跳过，onPause 的同步写会兜底最新局面
             return;
         }
         try {
             Utils.GameSaver.saveAsync(Info.SavedGame.MODE_PVM, snapshotGame(currentTurnElapsed()));
+            lastAutoSaveAt = now;
         } catch (Throwable t) {
             LogUtils.w("PvMActivity", "异步保存对局失败: " + t.getMessage());
         }
@@ -1718,6 +1735,8 @@ public class PvMActivity extends AppCompatActivity implements View.OnTouchListen
         if (!aiTurn) return;
         Runnable task = () -> {
             try {
+                // 延迟期间用户可能已退出：不能对已销毁的 Activity 继续触发走棋
+                if (isFinishing() || isDestroyed()) return;
                 if (gameManager != null && chessInfo != null && chessInfo.status == 1) {
                     gameManager.checkAIMove();
                 }
@@ -1740,6 +1759,13 @@ public class PvMActivity extends AppCompatActivity implements View.OnTouchListen
         chessInfo = restored;
         infoSet = g.buildInfoSet(setting, restored);
         restoredFromSave = true;
+        // 恢复"被将军"状态：否则从恢复起到下一次落子前，棋盘不会提示当前方正被将军
+        try {
+            chessInfo.IsChecked = ChessMove.Rule.isKingDanger(chessInfo.piece, chessInfo.IsRedGo);
+            chessInfo.lastMoveWasCheck = chessInfo.IsChecked;
+        } catch (Throwable t) {
+            LogUtils.w("PvMActivity", "恢复将军状态失败: " + t.getMessage());
+        }
 
         redTime = g.redTimeMs;
         blackTime = g.blackTimeMs;

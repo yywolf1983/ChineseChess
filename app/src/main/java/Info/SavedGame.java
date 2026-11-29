@@ -198,16 +198,28 @@ public class SavedGame implements Serializable {
         info.positionHistory.put(hash, c == null ? 1 : c + 1);
     }
 
+    /** 重建悔棋栈时，为最近多少步补全「前缀」派生状态；更早的步骤只保证棋盘与轮次正确 */
+    private static final int PREFIX_REBUILD_STEPS = 40;
+
     /**
-     * 用存档重建悔棋栈：每步一个只含棋盘与轮次的 ChessInfo，最后一行是当前局面。
-     * 中间步不重建完整 positionHistory（只记录其自身局面），
-     * 这样悔棋后继续走棋不会误判三次重复；代价是极少数历史局面计数偏少。
+     * 用存档重建悔棋栈，最后一行是当前局面。
+     *
+     * <p>每步除了棋盘与轮次，还按「在栈中的位置」还原派生状态：
+     * {@code totalMoves}（该步的总步数）、{@code peaceRound}（倒推）、
+     * {@code evalHistory}（顶层曲线前缀）、{@code positionHistory}（最近 40 步按前缀重算）。
+     *
+     * <p>否则悔棋一次会把 {@code totalMoves=0}、空曲线与只含自身局面的计数写回活动棋局，
+     * 导致回合数归零、三次重复/长将和棋判定失效。</p>
      */
     public InfoSet buildInfoSet(Setting setting, ChessInfo current) {
         InfoSet set = new InfoSet();
         boolean lastStepIsCurrent = false;
-        if (steps != null) {
-            for (Step s : steps) {
+        if (steps != null && !steps.isEmpty()) {
+            int n = steps.size();
+            // 步史可能被截断到 200 手：用当前总步数反推首项对应的步数
+            int baseMoves = Math.max(0, totalMoves - (n - 1));
+            for (int i = 0; i < n; i++) {
+                Step s = steps.get(i);
                 if (s == null || !isBoardValid(s.board)) continue;
                 try {
                     ChessInfo ci = new ChessInfo();
@@ -216,18 +228,39 @@ public class SavedGame implements Serializable {
                     ci.setting = setting;
                     ci.IsSetupMode = false;
                     ci.resetDerivedState();
+
+                    ci.totalMoves = baseMoves + i;
+                    ci.peaceRound = Math.max(0, peaceRound - (n - 1 - i));
+                    ci.evalHistory.clear();
+                    if (evalHistory != null) {
+                        int upto = Math.min(ci.totalMoves, evalHistory.size());
+                        for (int k = 0; k < upto; k++) {
+                            Integer v = evalHistory.get(k);
+                            ci.evalHistory.add(v == null ? 0 : v);
+                        }
+                    }
+                    ci.currentEvaluation = ci.evalHistory.isEmpty()
+                            ? 0 : ci.evalHistory.get(ci.evalHistory.size() - 1);
+
+                    // 最近若干步补全局面计数（前缀重算是 O(k²)，只对近段做，控制主线程成本）
+                    if (i >= n - PREFIX_REBUILD_STEPS) {
+                        ci.positionHistory.clear();
+                        for (int k = 0; k <= i; k++) {
+                            Step sk = steps.get(k);
+                            if (sk == null || !isBoardValid(sk.board)) continue;
+                            addPositionCount(ci, ChessInfo.positionHashOf(sk.board, sk.redToMove));
+                        }
+                    }
                     set.pushInfo(ci);
                 } catch (Throwable ignored) {
                     // 单步重建失败不影响整体恢复
                 }
             }
-            if (!steps.isEmpty()) {
-                Step last = steps.get(steps.size() - 1);
-                // 步史最后一项通常就是当前局面（快照取自 preInfo 栈顶）：
-                // 此时不能再 push 一份相同局面，否则悔棋一次只是退到自己的副本（看起来没变化）
-                lastStepIsCurrent = last != null && last.redToMove == redToMove
-                        && sameBoard(last.board, board);
-            }
+            Step last = steps.get(n - 1);
+            // 步史最后一项通常就是当前局面（快照取自 preInfo 栈顶）：
+            // 此时不能再 push 一份相同局面，否则悔棋一次只是退到自己的副本（看起来没变化）
+            lastStepIsCurrent = last != null && last.redToMove == redToMove
+                    && sameBoard(last.board, board);
         }
         if (current != null && !lastStepIsCurrent) {
             try {

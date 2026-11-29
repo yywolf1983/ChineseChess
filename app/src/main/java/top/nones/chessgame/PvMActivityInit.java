@@ -893,9 +893,14 @@ public class PvMActivityInit {
                 } catch (Throwable ignored) {
                     // intent 异常时按普通进入处理
                 }
-                if (!fromNotation) {
-                    saved = Utils.GameSaver.load(Info.SavedGame.MODE_PVM);
+                if (fromNotation) {
+                    // 棋谱回放进入：checkIntentData() 已建立棋谱局面。
+                    // 这里既不能恢复旧对局，也不能再执行 LoadDefaultAll——后者会 new ChessInfo
+                    // 把回放棋盘重置成新局（原有缺陷，此处一并修正）。
+                    LogUtils.i("PvMActivityInit", "棋谱回放进入，跳过存档恢复与默认加载");
+                    return;
                 }
+                saved = Utils.GameSaver.load(Info.SavedGame.MODE_PVM);
             } catch (Throwable t) {
                 LogUtils.w("PvMActivityInit", "读取对局存档失败: " + t.getMessage());
             }

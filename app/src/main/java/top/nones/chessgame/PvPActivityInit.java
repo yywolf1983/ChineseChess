@@ -62,6 +62,7 @@ public class PvPActivityInit {
 
     private void initChessInfo() {
         // 优先恢复上次未下完的双人对局（退出/被杀后重进继续）
+        long restoreStart = System.currentTimeMillis();
         try {
             Utils.GameSaver.init(activity);
             Info.SavedGame saved = Utils.GameSaver.load(Info.SavedGame.MODE_PVP);
@@ -70,8 +71,16 @@ public class PvPActivityInit {
                 if (restored != null) {
                     chessInfo = restored;
                     infoSet = saved.buildInfoSet(setting, restored);
+                    // 恢复"被将军"状态（棋盘提示与音效判定都读这个标志）
+                    try {
+                        chessInfo.IsChecked = ChessMove.Rule.isKingDanger(chessInfo.piece, chessInfo.IsRedGo);
+                        chessInfo.lastMoveWasCheck = chessInfo.IsChecked;
+                    } catch (Throwable ignored) {
+                        // 规则判断异常不影响恢复
+                    }
                     LogUtils.i("PvPActivityInit", "已恢复双人对局: 步史=" + saved.steps.size()
-                            + " 轮次=" + (saved.redToMove ? "红" : "黑"));
+                            + " 轮次=" + (saved.redToMove ? "红" : "黑")
+                            + " 耗时=" + (System.currentTimeMillis() - restoreStart) + "ms");
                     return;
                 }
             }
@@ -381,12 +390,9 @@ public class PvPActivityInit {
     }
 
     public void onStop() {
-        try {
-            SaveInfo.SerializeChessInfo(chessInfo, "ChessInfo_pvp.bin");
-            SaveInfo.SerializeInfoSet(infoSet, "InfoSet_pvp.bin");
-        } catch (Exception e) {
-            LogUtils.e("PvPActivityInit", "操作失败", e);
-        }
+        // 旧的双人存档（ChessInfo_pvp.bin / InfoSet_pvp.bin）已废弃：
+        // 现在统一走 Utils.GameSaver 的 files/save/pvp.bin，且全仓没有读取方。
+        // 这里改为空实现，避免每次切后台都序列化整棵对象树（含 positionHistory，体积可达 MB 级）。
     }
 
     public void onDestroy() {

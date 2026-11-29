@@ -61,47 +61,57 @@ public class PvPActivityGame {
     /** 构造存档快照：只含纯数据，不持有 View 引用；步史上限 200 手 */
     public Info.SavedGame snapshotGame() {
         if (chessInfo == null || chessInfo.piece == null) return null;
-        Info.SavedGame g = new Info.SavedGame();
-        g.mode = Info.SavedGame.MODE_PVP;
-        g.savedAt = System.currentTimeMillis();
-        g.board = Info.SavedGame.copyBoard(chessInfo.piece);
-        g.redToMove = chessInfo.IsRedGo;
-        g.status = chessInfo.status;
-        g.winner = chessInfo.winner;
-        g.peaceRound = chessInfo.peaceRound;
-        g.totalMoves = chessInfo.totalMoves;
-        if (chessInfo.prePos != null && chessInfo.curPos != null) {
-            g.hasLastMove = true;
-            g.preX = chessInfo.prePos.x;
-            g.preY = chessInfo.prePos.y;
-            g.curX = chessInfo.curPos.x;
-            g.curY = chessInfo.curPos.y;
-        }
-        if (infoSet != null && infoSet.preInfo != null) {
-            for (ChessInfo ci : infoSet.preInfo) {
-                if (ci == null || ci.piece == null) continue;
-                g.steps.add(new Info.SavedGame.Step(Info.SavedGame.copyBoard(ci.piece), ci.IsRedGo));
+        // 与走子/悔棋串行（与 PvM 一致），避免遍历 preInfo 时被并发 pushInfo 打断
+        synchronized (chessInfo.getLock()) {
+            Info.SavedGame g = new Info.SavedGame();
+            g.mode = Info.SavedGame.MODE_PVP;
+            g.savedAt = System.currentTimeMillis();
+            g.board = Info.SavedGame.copyBoard(chessInfo.piece);
+            g.redToMove = chessInfo.IsRedGo;
+            // status=3（对话框暂停态）归一为进行中；只有真正的终局（2）才不该恢复
+            g.status = chessInfo.status == 2 ? 2 : 1;
+            g.winner = chessInfo.winner;
+            g.peaceRound = chessInfo.peaceRound;
+            g.totalMoves = chessInfo.totalMoves;
+            if (chessInfo.prePos != null && chessInfo.curPos != null) {
+                g.hasLastMove = true;
+                g.preX = chessInfo.prePos.x;
+                g.preY = chessInfo.prePos.y;
+                g.curX = chessInfo.curPos.x;
+                g.curY = chessInfo.curPos.y;
             }
+            if (infoSet != null && infoSet.preInfo != null) {
+                for (ChessInfo ci : infoSet.preInfo) {
+                    if (ci == null || ci.piece == null) continue;
+                    g.steps.add(new Info.SavedGame.Step(Info.SavedGame.copyBoard(ci.piece), ci.IsRedGo));
+                }
+            }
+            final int maxSteps = 200;
+            if (g.steps.size() > maxSteps) {
+                g.steps = new java.util.ArrayList<>(g.steps.subList(g.steps.size() - maxSteps, g.steps.size()));
+            }
+            return g;
         }
-        final int maxSteps = 200;
-        if (g.steps.size() > maxSteps) {
-            g.steps = new java.util.ArrayList<>(g.steps.subList(g.steps.size() - maxSteps, g.steps.size()));
-        }
-        return g;
     }
 
-    /** onPause 同步存档：进行中才存，终局/暂停态清档 */
+    /** 每手异步存档的最小间隔（与 PvM 一致，减少极快连走时的写放大） */
+    private static final long AUTO_SAVE_MIN_INTERVAL_MS = 800;
+    private long lastAutoSaveAt = 0;
+
+    /** onPause 同步存档：进行中才存，真正的终局（status==2）才清档 */
     public void saveGameOnPause() {
         try {
             if (chessInfo == null || chessInfo.piece == null) return;
             // 摆棋中途不存档（棋盘是半成品）
             if (chessInfo.IsSetupMode) return;
-            if (chessInfo.status != 1) {
+            // status==3 是对话框暂停态，快照已归一为进行中，必须照常保存
+            if (chessInfo.status == 2) {
                 clearSavedGame();
                 return;
             }
             Info.SavedGame g = snapshotGame();
             if (g != null) {
+                lastAutoSaveAt = System.currentTimeMillis();
                 Utils.GameSaver.saveSync(Info.SavedGame.MODE_PVP, g);
             }
         } catch (Throwable t) {
@@ -109,19 +119,25 @@ public class PvPActivityGame {
         }
     }
 
-    /** 每步落子后异步存档；已终局则清档 */
+    /** 每步落子后异步存档（极快连走时合并写）；已终局则清档 */
     public void autoSaveGame() {
         try {
             if (chessInfo == null || chessInfo.piece == null) return;
             // 摆棋中途不存档（棋盘是半成品）
             if (chessInfo.IsSetupMode) return;
-            if (chessInfo.status != 1) {
+            if (chessInfo.status == 2) {
                 clearSavedGame();
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if (now - lastAutoSaveAt < AUTO_SAVE_MIN_INTERVAL_MS) {
+                // 距上次写盘太近：本次跳过，onPause 的同步写会兜底最新局面
                 return;
             }
             Info.SavedGame g = snapshotGame();
             if (g != null) {
                 Utils.GameSaver.saveAsync(Info.SavedGame.MODE_PVP, g);
+                lastAutoSaveAt = now;
             }
         } catch (Throwable t) {
             LogUtils.w("PvPActivityGame", "异步保存双人对局失败: " + t.getMessage());
