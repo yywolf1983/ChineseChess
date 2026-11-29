@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  备份规则：只备份用户资产（棋谱文件、对局设置），
-  不备份可重建的缓存与日志（日志在 getExternalFilesDir()/logs 下，长期使用会积累到数十 MB）。
+  备份规则：只备份用户资产（棋谱文件、对局设置）。
+  说明：
+  1) 一旦声明 <include>，未列出的域（external / cache / database 等）默认就不参与备份，
+     因此不需要再写 <exclude>；写了反而会触发 lint 的
+     “. is not in an included path [FullBackupContent]”。
+  2) full-backup-content 的合法 domain 只有 root / file / database / sharedpref / external，
+     没有 cache（cache 本身就不在备份范围内）。
+  3) 日志与拍照临时文件在 getExternalFilesDir() 下（external 域），因未 include 而自动排除。
 -->
 <full-backup-content>
     <include domain="file" path="." />
     <include domain="sharedpref" path="." />
-    <!-- 外部目录只含日志与拍照临时文件，全部排除 -->
-    <exclude domain="external" path="." />
-    <exclude domain="cache" path="." />
 </full-backup-content>
