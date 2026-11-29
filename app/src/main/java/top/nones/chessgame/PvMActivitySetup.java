@@ -736,6 +736,8 @@ public class PvMActivitySetup {
                 activity.stopTurnTimer();
                 // 开启摆棋模式
                 activity.chessInfo.IsSetupMode = true;
+                // 摆棋会重排局面：清掉旧存档，避免摆棋中途退出后恢复出旧对局
+                activity.clearSavedGame();
                 // 摆棋按钮变为"完成"：变色 + 变图标，并禁用其它按钮
                 activity.applySetupModeButtonUI(true);
                 // 清除旧的支招提示线和走棋轨迹

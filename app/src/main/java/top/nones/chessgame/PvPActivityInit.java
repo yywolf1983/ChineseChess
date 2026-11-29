@@ -47,8 +47,9 @@ public class PvPActivityInit {
 
     public void initialize(Bundle savedInstanceState, RelativeLayout layout) {
         this.relativeLayout = layout;
-        initChessInfo();
+        // 先初始化设置：恢复存档时 ChessInfo.setting 需要已有值
         initSetting();
+        initChessInfo();
         initMusic();
         initRoundView();
         initChessView();
@@ -60,7 +61,24 @@ public class PvPActivityInit {
     }
 
     private void initChessInfo() {
-        // 总是使用新的游戏状态，不加载旧存档
+        // 优先恢复上次未下完的双人对局（退出/被杀后重进继续）
+        try {
+            Utils.GameSaver.init(activity);
+            Info.SavedGame saved = Utils.GameSaver.load(Info.SavedGame.MODE_PVP);
+            if (saved != null) {
+                ChessInfo restored = saved.buildChessInfo(setting);
+                if (restored != null) {
+                    chessInfo = restored;
+                    infoSet = saved.buildInfoSet(setting, restored);
+                    LogUtils.i("PvPActivityInit", "已恢复双人对局: 步史=" + saved.steps.size()
+                            + " 轮次=" + (saved.redToMove ? "红" : "黑"));
+                    return;
+                }
+            }
+        } catch (Throwable t) {
+            LogUtils.w("PvPActivityInit", "恢复双人对局失败，改用新局: " + t.getMessage());
+        }
+        // 没有可恢复存档：使用新的游戏状态
         chessInfo = new ChessInfo();
         infoSet = new InfoSet();
         try {

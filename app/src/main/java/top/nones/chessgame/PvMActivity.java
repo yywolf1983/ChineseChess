@@ -552,7 +552,9 @@ public class PvMActivity extends AppCompatActivity implements View.OnTouchListen
 
         // 先初始化模块
         initModules();
-        
+        // 对局存档抽屉：尽早初始化，保证 init 阶段的读档/存档可用
+        Utils.GameSaver.init(this);
+
         // 初始化拍照管理器
         photoCaptureManager = new PhotoCaptureManager(this);
         
@@ -1481,6 +1483,8 @@ public class PvMActivity extends AppCompatActivity implements View.OnTouchListen
     @Override
     protected void onPause() {
         super.onPause();
+        // 退出/切后台即存档（同步写，保证随后被系统杀掉也能恢复）
+        saveGameOnPause();
         // 暂停音乐（添加 try-catch 防止资源已释放时的 IllegalStateException）
         if (backMusic != null) {
             try {
@@ -1599,6 +1603,182 @@ public class PvMActivity extends AppCompatActivity implements View.OnTouchListen
             weakInstance.clear();
             weakInstance = null;
         }
+    }
+
+    // ==================== 对局存档（退出重进继续下棋） ====================
+
+    /** 本次进入是否由存档恢复而来（用于 onResume 继续计时、避免重复触发） */
+    public boolean restoredFromSave = false;
+
+    /** 当前轮次已用时长（毫秒）；必须在 stopTurnTimer() 之前调用，否则 start 已被置 0 */
+    public long currentTurnElapsed() {
+        return currentTurnStartTime > 0 ? System.currentTimeMillis() - currentTurnStartTime : 0;
+    }
+
+    /** 构造存档快照：只含纯数据，不持有 View / AI / MediaPlayer 引用 */
+    public Info.SavedGame snapshotGame() {
+        return snapshotGame(currentTurnElapsed());
+    }
+
+    public Info.SavedGame snapshotGame(long turnElapsedMs) {
+        if (chessInfo == null || chessInfo.piece == null) return null;
+        Info.SavedGame g = new Info.SavedGame();
+        g.mode = Info.SavedGame.MODE_PVM;
+        g.savedAt = System.currentTimeMillis();
+        g.board = Info.SavedGame.copyBoard(chessInfo.piece);
+        g.redToMove = chessInfo.IsRedGo;
+        g.status = chessInfo.status;
+        g.winner = chessInfo.winner;
+        g.peaceRound = chessInfo.peaceRound;
+        g.totalMoves = chessInfo.totalMoves;
+        if (chessInfo.prePos != null && chessInfo.curPos != null) {
+            g.hasLastMove = true;
+            g.preX = chessInfo.prePos.x;
+            g.preY = chessInfo.prePos.y;
+            g.curX = chessInfo.curPos.x;
+            g.curY = chessInfo.curPos.y;
+        }
+        g.evalHistory = new java.util.ArrayList<>(chessInfo.getEvalSnapshot());
+
+        if (infoSet != null && infoSet.preInfo != null) {
+            for (ChessInfo ci : infoSet.preInfo) {
+                if (ci == null || ci.piece == null) continue;
+                g.steps.add(new Info.SavedGame.Step(Info.SavedGame.copyBoard(ci.piece), ci.IsRedGo));
+            }
+        }
+        // 上限 200 手：只影响可悔棋深度，不影响继续对局
+        final int maxSteps = 200;
+        if (g.steps.size() > maxSteps) {
+            g.steps = new java.util.ArrayList<>(g.steps.subList(g.steps.size() - maxSteps, g.steps.size()));
+        }
+
+        g.redTimeMs = redTime;
+        g.blackTimeMs = blackTime;
+        g.turnElapsedMs = Math.max(0, turnElapsedMs);
+        g.gameMode = gameMode;
+        g.setupFen = notationManager != null ? notationManager.getSetupFEN() : null;
+        g.forceVariation = setting != null && setting.forceVariation;
+        return g;
+    }
+
+    /** onPause 存档：先取本回合用时，再 stopTurnTimer（后者会把 start 置 0） */
+    private void saveGameOnPause() {
+        if (chessInfo == null || chessInfo.piece == null) return;
+        // 摆棋中途不存档：此时棋盘是半成品，恢复出来没有意义
+        if (chessInfo.IsSetupMode) return;
+        try {
+            if (chessInfo.status != 1) {
+                // 终局 / 暂停态不产生可恢复存档：清掉上一步留下的档，
+                // 避免重进时回到“终局之前”继续下棋
+                Utils.GameSaver.clear(Info.SavedGame.MODE_PVM);
+                return;
+            }
+            Info.SavedGame g = snapshotGame(currentTurnElapsed());
+            stopTurnTimer();
+            Utils.GameSaver.saveSync(Info.SavedGame.MODE_PVM, g);
+        } catch (Throwable t) {
+            LogUtils.w("PvMActivity", "保存对局失败: " + t.getMessage());
+        }
+    }
+
+    /** 每步落子后异步存档（连续落子会合并为最后一次快照）；已终局则清档 */
+    public void autoSaveGame() {
+        if (chessInfo == null || chessInfo.piece == null) return;
+        // 摆棋中途不存档（棋盘是半成品）
+        if (chessInfo.IsSetupMode) return;
+        if (chessInfo.status != 1) {
+            clearSavedGame();
+            return;
+        }
+        try {
+            Utils.GameSaver.saveAsync(Info.SavedGame.MODE_PVM, snapshotGame(currentTurnElapsed()));
+        } catch (Throwable t) {
+            LogUtils.w("PvMActivity", "异步保存对局失败: " + t.getMessage());
+        }
+    }
+
+    /** 清档：新局 / 加载棋谱 / 终局 / 摆棋重置时调用 */
+    public void clearSavedGame() {
+        try {
+            Utils.GameSaver.clear(Info.SavedGame.MODE_PVM);
+        } catch (Throwable t) {
+            LogUtils.w("PvMActivity", "清理对局存档失败: " + t.getMessage());
+        }
+    }
+
+    /**
+     * 恢复完成后的收尾：若恢复到 AI 回合，让 AI 接手走棋。
+     * 延迟一拍执行，给 AI 初始化线程留出时间；checkAIMove 内部会再校验轮次与状态。
+     */
+    public void afterRestoreSavedGame() {
+        if (chessInfo == null || chessInfo.status != 1) return;
+        final boolean aiTurn = gameMode == 3
+                || (gameMode == 1 && !chessInfo.IsRedGo)
+                || (gameMode == 2 && chessInfo.IsRedGo);
+        if (!aiTurn) return;
+        Runnable task = () -> {
+            try {
+                if (gameManager != null && chessInfo != null && chessInfo.status == 1) {
+                    gameManager.checkAIMove();
+                }
+            } catch (Throwable t) {
+                LogUtils.w("PvMActivity", "恢复后触发 AI 走棋失败: " + t.getMessage());
+            }
+        };
+        if (chessView != null) {
+            chessView.postDelayed(task, 800);
+        } else {
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(task, 800);
+        }
+    }
+
+    /** 用存档恢复对局；返回 false 时调用方回退到新建对局 */
+    public boolean applySavedGame(Info.SavedGame g) {
+        if (g == null || !g.isRestorable()) return false;
+        ChessInfo restored = g.buildChessInfo(setting);
+        if (restored == null) return false;
+        chessInfo = restored;
+        infoSet = g.buildInfoSet(setting, restored);
+        restoredFromSave = true;
+
+        redTime = g.redTimeMs;
+        blackTime = g.blackTimeMs;
+        // 即使本回合用时为 0，也从现在开始计时，避免恢复后要等玩家第一次触摸
+        currentTurnStartTime = System.currentTimeMillis() - Math.max(0, g.turnElapsedMs);
+
+        // 恢复对战模式（0 双人 / 1、2 人机 / 3 双机），并同步模式显示
+        if (g.gameMode >= 0 && g.gameMode <= 3) {
+            gameMode = g.gameMode;
+        }
+        if (roundView != null) {
+            roundView.setGameMode(gameMode);
+        }
+        try {
+            updateModeButton();
+        } catch (Throwable t) {
+            LogUtils.w("PvMActivity", "刷新模式按钮失败: " + t.getMessage());
+        }
+
+        if (notationManager != null) {
+            notationManager.setSetupFEN(g.setupFen);
+        }
+        if (roundView != null) {
+            roundView.setChessInfo(chessInfo);
+            roundView.requestDraw();
+        }
+        if (chessView != null) {
+            chessView.setChessInfo(chessInfo);
+            chessView.requestDraw();
+        }
+        if (setupModeView != null) {
+            setupModeView.setChessInfo(chessInfo);
+            setupModeView.invalidate();
+        }
+        updateTimeDisplay();
+        refreshScoreCurve();
+        LogUtils.i("PvMActivity", "已恢复对局: 步史=" + g.steps.size()
+                + " 轮次=" + (g.redToMove ? "红" : "黑") + " 总步数=" + g.totalMoves);
+        return true;
     }
 
     private void releaseMediaPlayers() {

@@ -883,20 +883,38 @@ public class PvMActivityInit {
         @Override
         public void run() {
             Log.d("PvMActivity", "开始加载数据");
+            // 读盘放在后台线程；恢复动作必须回主线程（会操作 View 与 AI 状态）
+            Info.SavedGame saved = null;
             try {
-                // 总是使用新的游戏状态，不加载旧存档
-                // 这样可以确保新局总是被正确初始化
-                if (activity != null) {
-                    activity.runOnUiThread(new LoadDefaultAllRunnable(activity));
+                boolean fromNotation = false;
+                try {
+                    Intent intent = activity != null ? activity.getIntent() : null;
+                    fromNotation = intent != null && intent.hasExtra("notation");
+                } catch (Throwable ignored) {
+                    // intent 异常时按普通进入处理
                 }
-                Log.d("PvMActivity", "数据加载完成");
-            } catch (Exception e) {
-                LogUtils.e("PvMActivityInit", "操作失败", e);
-                // 确保在发生任何异常时，应用不会崩溃
-                if (activity != null) {
-                    activity.runOnUiThread(new LoadDefaultAllRunnable(activity));
+                if (!fromNotation) {
+                    saved = Utils.GameSaver.load(Info.SavedGame.MODE_PVM);
                 }
+            } catch (Throwable t) {
+                LogUtils.w("PvMActivityInit", "读取对局存档失败: " + t.getMessage());
             }
+            final Info.SavedGame restored = saved;
+            if (activity != null) {
+                activity.runOnUiThread(() -> {
+                    try {
+                        if (restored != null && activity.applySavedGame(restored)) {
+                            LogUtils.i("PvMActivityInit", "已从存档恢复对局");
+                            activity.afterRestoreSavedGame();
+                            return;
+                        }
+                    } catch (Throwable t) {
+                        LogUtils.w("PvMActivityInit", "恢复对局失败，回退新局: " + t.getMessage());
+                    }
+                    new LoadDefaultAllRunnable(activity).run();
+                });
+            }
+            Log.d("PvMActivity", "数据加载完成");
         }
     }
     

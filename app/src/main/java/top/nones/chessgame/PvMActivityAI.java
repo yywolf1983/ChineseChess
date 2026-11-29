@@ -644,6 +644,8 @@ public class PvMActivityAI {
             } catch (CloneNotSupportedException e) {
                 LogUtils.e("PvMActivityAI", "操作失败", e);
             }
+            // AI 落子并入步史后异步存档（终局则清档），保证退出/被杀后能回到这一步
+            this.activity.autoSaveGame();
             
             if (this.activity.roundView != null) {
                 // 直接使用当前分数，避免再次触发AI搜索

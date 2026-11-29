@@ -287,6 +287,8 @@ public class NotationManager {
                     }
                     currentMoveIndex = 0;
                     activity.continueGameRoundCount = 0;
+                    // 加载棋谱：清掉进行中对局的存档，避免退出重进又恢复旧对局
+                    Utils.GameSaver.clear(Info.SavedGame.MODE_PVM);
                     // 更新setupFEN为加载的棋谱的FEN，清除之前的残留信息
                     setupFEN = notation.getFen();
                     

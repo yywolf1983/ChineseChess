@@ -12,4 +12,6 @@
 <full-backup-content>
     <include domain="file" path="." />
     <include domain="sharedpref" path="." />
+    <!-- 对局存档是本机临时进度，不随备份迁移到其他设备（path 必须落在已 include 的 file 域内） -->
+    <exclude domain="file" path="save" />
 </full-backup-content>

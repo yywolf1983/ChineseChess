@@ -66,6 +66,10 @@ public class PvPActivityControls {
                     } else {
                         // 开启摆棋模式
                         chessInfo.IsSetupMode = true;
+                        // 摆棋会重排局面：清掉旧存档，避免摆棋中途退出后恢复出旧对局
+                        if (gameModule != null) {
+                            gameModule.clearSavedGame();
+                        }
                         // 清空原来的缓存
                         if (infoSet != null) {
                             infoSet.newInfo();
@@ -285,6 +289,10 @@ public class PvPActivityControls {
     private void handleRetryButton() {
         try {
             LogUtils.d("PvPActivityControls", "handleRetryButton called");
+            // 新局：清掉旧对局存档，避免下次进入恢复上一局
+            if (gameModule != null) {
+                gameModule.clearSavedGame();
+            }
             // 完全重置游戏状态
             // 创建新的ChessInfo对象
             chessInfo = new ChessInfo();

@@ -68,6 +68,8 @@ public class PvMActivityControls {
             builder.setMessage("确定要开始新局吗？当前游戏进度将被清除。");
             builder.setPositiveButton("确定", (dialog, which) -> {
                 try {
+                    // 新局：清掉旧对局存档，避免下次进入恢复上一局
+                    activity.clearSavedGame();
                     // 完全重置游戏状态
                     try {
                         // 创建新的ChessInfo对象
@@ -252,6 +254,8 @@ public class PvMActivityControls {
             activity.chessInfo.truncateEvalTo(keepCount);
             activity.refreshScoreCurve();
             activity.triggerPositionEvaluation();
+            // 悔棋后的局面也要落盘，否则退出重进会回到悔棋前
+            activity.autoSaveGame();
         } catch (CloneNotSupportedException e) {
             LogUtils.e("PvMActivityControls", "Error restoring board state", e);
         }
@@ -697,6 +701,8 @@ public class PvMActivityControls {
 
         if (activity.chessView != null) activity.chessView.requestDraw();
         if (activity.roundView != null) activity.roundView.requestDraw();
+        // 王被吃属于终局：清掉存档，避免重进回到终局前
+        activity.autoSaveGame();
     }
 
     private void completeNormalMove(int targetX, int targetY, int movingPiece,
@@ -778,6 +784,8 @@ public class PvMActivityControls {
             }
             activity.gameManager.checkAIMove();
         }
+        // 落子后异步存档（若本步已终局则自动清档），保证退出/被杀后能回到这一步
+        activity.autoSaveGame();
     }
     
     // 显示和棋确认对话框
@@ -792,6 +800,7 @@ public class PvMActivityControls {
         builder.setMessage(message);
         builder.setPositiveButton("同意和棋", (dialog, which) -> {
             activity.chessInfo.status = 2;
+            activity.autoSaveGame(); // 和棋终局：清掉可恢复存档
             // 移除Toast提示，通过界面显示和棋信息
             // 游戏结束时重新绘制界面
             if (activity.chessView != null) {
@@ -889,6 +898,8 @@ public class PvMActivityControls {
             // winner 语义为 1=红方胜、2=黑方胜，保存棋谱时据此写出 PGN Result。
             activity.chessInfo.status = 2;
             activity.chessInfo.winner = isRed ? 1 : 2;
+            // 终局：清掉可恢复存档
+            activity.autoSaveGame();
             // 停止计时
             activity.stopTurnTimer();
             // 重新绘制界面
@@ -974,6 +985,7 @@ public class PvMActivityControls {
         // 如果双方都禁止（双方长将或双方长捉），判和
         if (isBothForbidden) {
             activity.chessInfo.status = 2;
+            activity.autoSaveGame(); // 和棋终局：清掉可恢复存档
             android.widget.Toast toast = android.widget.Toast.makeText(activity, "双方长将/长捉，此乃和棋", android.widget.Toast.LENGTH_SHORT);
             toast.setGravity(android.view.Gravity.CENTER, 0, 0);
             toast.show();
@@ -1166,6 +1178,7 @@ public class PvMActivityControls {
         });
         builder.setNegativeButton("和棋", (dialog, which) -> {
             activity.chessInfo.status = 2;
+            activity.autoSaveGame(); // 和棋终局：清掉可恢复存档
             String toastMessage = "";
             if (activity.chessInfo.isPerpetualCheck()) {
                 String side = activity.chessInfo.getPerpetualCheckSide();

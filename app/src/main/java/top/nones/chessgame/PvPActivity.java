@@ -34,6 +34,7 @@ public class PvPActivity extends AppCompatActivity implements View.OnTouchListen
             relativeLayout = (RelativeLayout) findViewById(R.id.relativeLayout);
 
             // 初始化模块
+            Utils.GameSaver.init(this);
             initModule = new PvPActivityInit(this);
             initModule.initialize(savedInstanceState, relativeLayout);
 
@@ -126,6 +127,10 @@ public class PvPActivity extends AppCompatActivity implements View.OnTouchListen
     @Override
     protected void onPause() {
         try {
+            // 退出/切后台存档（同步写，保证随后被系统杀掉也能恢复）
+            if (gameModule != null) {
+                gameModule.saveGameOnPause();
+            }
             initModule.onPause();
             super.onPause();
         } catch (Exception e) {

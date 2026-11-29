@@ -47,6 +47,95 @@ public class PvPActivityGame {
     public void setInfoSet(InfoSet infoSet) {
         this.infoSet = infoSet;
     }
+
+    public ChessInfo getChessInfo() {
+        return chessInfo;
+    }
+
+    public InfoSet getInfoSet() {
+        return infoSet;
+    }
+
+    // ==================== 对局存档（退出重进继续下棋） ====================
+
+    /** 构造存档快照：只含纯数据，不持有 View 引用；步史上限 200 手 */
+    public Info.SavedGame snapshotGame() {
+        if (chessInfo == null || chessInfo.piece == null) return null;
+        Info.SavedGame g = new Info.SavedGame();
+        g.mode = Info.SavedGame.MODE_PVP;
+        g.savedAt = System.currentTimeMillis();
+        g.board = Info.SavedGame.copyBoard(chessInfo.piece);
+        g.redToMove = chessInfo.IsRedGo;
+        g.status = chessInfo.status;
+        g.winner = chessInfo.winner;
+        g.peaceRound = chessInfo.peaceRound;
+        g.totalMoves = chessInfo.totalMoves;
+        if (chessInfo.prePos != null && chessInfo.curPos != null) {
+            g.hasLastMove = true;
+            g.preX = chessInfo.prePos.x;
+            g.preY = chessInfo.prePos.y;
+            g.curX = chessInfo.curPos.x;
+            g.curY = chessInfo.curPos.y;
+        }
+        if (infoSet != null && infoSet.preInfo != null) {
+            for (ChessInfo ci : infoSet.preInfo) {
+                if (ci == null || ci.piece == null) continue;
+                g.steps.add(new Info.SavedGame.Step(Info.SavedGame.copyBoard(ci.piece), ci.IsRedGo));
+            }
+        }
+        final int maxSteps = 200;
+        if (g.steps.size() > maxSteps) {
+            g.steps = new java.util.ArrayList<>(g.steps.subList(g.steps.size() - maxSteps, g.steps.size()));
+        }
+        return g;
+    }
+
+    /** onPause 同步存档：进行中才存，终局/暂停态清档 */
+    public void saveGameOnPause() {
+        try {
+            if (chessInfo == null || chessInfo.piece == null) return;
+            // 摆棋中途不存档（棋盘是半成品）
+            if (chessInfo.IsSetupMode) return;
+            if (chessInfo.status != 1) {
+                clearSavedGame();
+                return;
+            }
+            Info.SavedGame g = snapshotGame();
+            if (g != null) {
+                Utils.GameSaver.saveSync(Info.SavedGame.MODE_PVP, g);
+            }
+        } catch (Throwable t) {
+            LogUtils.w("PvPActivityGame", "保存双人对局失败: " + t.getMessage());
+        }
+    }
+
+    /** 每步落子后异步存档；已终局则清档 */
+    public void autoSaveGame() {
+        try {
+            if (chessInfo == null || chessInfo.piece == null) return;
+            // 摆棋中途不存档（棋盘是半成品）
+            if (chessInfo.IsSetupMode) return;
+            if (chessInfo.status != 1) {
+                clearSavedGame();
+                return;
+            }
+            Info.SavedGame g = snapshotGame();
+            if (g != null) {
+                Utils.GameSaver.saveAsync(Info.SavedGame.MODE_PVP, g);
+            }
+        } catch (Throwable t) {
+            LogUtils.w("PvPActivityGame", "异步保存双人对局失败: " + t.getMessage());
+        }
+    }
+
+    /** 清档：新局 / 终局 / 摆棋重置时调用 */
+    public void clearSavedGame() {
+        try {
+            Utils.GameSaver.clear(Info.SavedGame.MODE_PVP);
+        } catch (Throwable t) {
+            LogUtils.w("PvPActivityGame", "清理双人对局存档失败: " + t.getMessage());
+        }
+    }
     
     // 设置支招信息，并记录是给哪一方的
     public void setSuggestMove(String moveText, boolean forRed) {
@@ -337,6 +426,8 @@ public class PvPActivityGame {
             roundView.setSuggestMoveText("");
             suggestForRed = null;
         }
+        // 落子后异步存档（终局则清档），保证退出/被杀后能回到这一步
+        autoSaveGame();
     }
 
     private void checkGameStatus(final boolean isRed, final boolean isCapture) {
@@ -419,6 +510,8 @@ public class PvPActivityGame {
         chessInfo.IsChecked = false;
         chessInfo.ret.clear();
         chessInfo.Select = new int[]{-1, -1};
+        // 终局：清掉可恢复存档，避免重进回到终局前
+        clearSavedGame();
 
         String text = winner == 1 ? "红方获得胜利" : "黑方获得胜利";
         android.widget.Toast toast = android.widget.Toast.makeText(
@@ -651,6 +744,8 @@ public class PvPActivityGame {
             chessInfo.status = 2;
             // 认输方是当前走棋方，胜方即另一方；回合面板按 winner 显示胜负，必须同步写入
             chessInfo.winner = chessInfo.IsRedGo ? 2 : 1;
+            // 认输终局：清掉可恢复存档
+            clearSavedGame();
             Toast.makeText(activity, chessInfo.IsRedGo ? "黑方获得胜利" : "红方获得胜利", Toast.LENGTH_SHORT).show();
         });
         builder.setNegativeButton("继续变着", (dialog, which) -> {
@@ -676,6 +771,8 @@ public class PvPActivityGame {
             chessInfo.status = 2;
             // 和棋：清空胜方，避免沿用上一局的 winner
             chessInfo.winner = 0;
+            // 和棋终局：清掉可恢复存档
+            clearSavedGame();
             String toastMessage = "";
             if (ruleType.equals("BOTH_SIDES_PERPETUAL_CHECK")) {
                 toastMessage = "双方长将，此乃和棋";
@@ -770,6 +867,8 @@ public class PvPActivityGame {
             chessInfo.status = 2;
             // 双方长将/长捉判和：清空胜方，避免沿用上一局的 winner
             chessInfo.winner = 0;
+            // 和棋终局：清掉可恢复存档
+            clearSavedGame();
             Toast.makeText(activity, "双方长将/长捉，此乃和棋", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -818,6 +917,8 @@ public class PvPActivityGame {
             chessInfo.status = 2;
             // 和棋：清空胜方，避免沿用上一局的 winner
             chessInfo.winner = 0;
+            // 和棋终局：清掉可恢复存档
+            clearSavedGame();
             String toastMessage = "";
             if (forbiddenSide != null) {
                 if (chessInfo.isPerpetualCheck()) {
@@ -846,6 +947,8 @@ public class PvPActivityGame {
             chessInfo.status = 2;
             // 和棋：清空胜方，避免沿用上一局的 winner
             chessInfo.winner = 0;
+            // 和棋终局：清掉可恢复存档
+            clearSavedGame();
             Toast.makeText(activity, "此乃和棋", Toast.LENGTH_SHORT).show();
         });
         builder.setNegativeButton("继续对局", (dialog, which) -> {
