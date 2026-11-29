@@ -313,7 +313,10 @@ public class PvPActivityGame {
         // 先判定终局（王被吃/将死/困毙），终局后不再提示"正在被将军"
         boolean isGameOver = checkGameOver();
         if (!isGameOver) {
-            checkGameStatus(!isRed, isCapture);
+            // checkGameStatus 的形参语义是「刚走棋的一方」，内部用 !isRed 得到轮走方。
+            // 原来这里传 !isRed，内部再取反，实际检查的是刚走棋方——合法走子后该方不可能被将军，
+            // 导致“正在被将军”提示与将军音效分支不可达。
+            checkGameStatus(isRed, isCapture);
         }
 
         if (!chessInfo.IsChecked && !isCapture) {

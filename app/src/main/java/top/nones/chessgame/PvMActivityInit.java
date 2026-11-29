@@ -1145,11 +1145,23 @@ public class PvMActivityInit {
             Log.d("PvMActivity", "开始初始化PikafishAI");
             try {
                 if (activity != null) {
-                    activity.pikafishAI = PikafishAI.getInstance(activity);
-                    
-                    // 设置初始化监听器 - 使用独立的监听器类
-                    activity.pikafishAI.setInitializationListener(new AIInitListener(activity));
-                    
+                    PikafishAI ai = PikafishAI.getInstance(activity);
+                    activity.pikafishAI = ai;
+
+                    // 先挂监听器，再触发/确认初始化：
+                    // 上一次对局结束时 onDestroy 会 close() 引擎，重进时需要重新装载，
+                    // 否则要等到 AI 第一手棋才在 calculateAIMove 里等待初始化（最长 8s）。
+                    AIInitListener listener = new AIInitListener(activity);
+                    ai.setInitializationListener(listener);
+
+                    if (ai.isInitialized()) {
+                        // 引擎已在运行（例如从其它界面返回）：直接回到“加载完成”状态
+                        listener.onInitializationCompleted();
+                    } else {
+                        listener.onInitializationStarted();
+                        ai.ensureInitialized();
+                    }
+
                     Log.d("PvMActivity", "PikafishAI初始化启动");
                 }
             } catch (Exception e) {

@@ -552,7 +552,19 @@ public class PvPActivityControls {
             if (chessInfo != null) {
                 notation.embeddedEvalSeries = chessInfo.getEvalSnapshot();
             }
-            
+
+            // 终局时按 winner 写入 PGN Result（1=红胜 2=黑胜 0=和棋），
+            // 否则保存的棋谱 Result 恒为 "*"，回放/棋谱列表无法显示胜负。
+            if (chessInfo != null && chessInfo.status == 2) {
+                if (chessInfo.winner == 1) {
+                    notation.setResult("红胜");
+                } else if (chessInfo.winner == 2) {
+                    notation.setResult("黑胜");
+                } else {
+                    notation.setResult("和棋");
+                }
+            }
+
             // 生成棋谱内容
             String content = notation.toSaveContent();
             

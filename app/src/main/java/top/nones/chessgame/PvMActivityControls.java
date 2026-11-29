@@ -884,8 +884,11 @@ public class PvMActivityControls {
                 lastCheckHintTime = currentTime;
             }
         } else if (key == 2 || key == 3) {
-            // 检查将死或被困毙，游戏结束
+            // 检查将死或被困毙，游戏结束。
+            // isRed 是刚走棋（完成将死/困毙）的一方，胜方由它决定：
+            // winner 语义为 1=红方胜、2=黑方胜，保存棋谱时据此写出 PGN Result。
             activity.chessInfo.status = 2;
+            activity.chessInfo.winner = isRed ? 1 : 2;
             // 停止计时
             activity.stopTurnTimer();
             // 重新绘制界面

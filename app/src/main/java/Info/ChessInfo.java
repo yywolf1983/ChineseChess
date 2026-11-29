@@ -575,18 +575,74 @@ public class ChessInfo implements Cloneable, Serializable {
     }
     
     private String generatePositionHashInternal() {
-        // 使用StringBuilder的预分配容量，减少扩容
-        StringBuilder sb = new StringBuilder(90 + 1); // 10x9 + 1 for turn
-        // 添加棋盘状态
+        return positionHashOf(piece, IsRedGo);
+    }
+
+    /**
+     * 局面哈希的唯一实现。
+     *
+     * <p>棋盘每格固定编码为「1 个字符」（棋子编码 0~14 直接映射为字符），末尾附加行棋方。
+     * 任何需要局面哈希的地方都必须调用本方法——此前 AI 侧用
+     * {@code StringBuilder.append(int)} 自行拼接（棋子 10~14 会占 2 个字符），
+     * 与 positionHistory 的键永远不相等，导致「避免重复局面」检查恒为 false。</p>
+     */
+    public static String positionHashOf(int[][] board, boolean isRedGo) {
+        StringBuilder sb = new StringBuilder(91); // 10x9 + 1 for turn
         for (int i = 0; i < 10; i++) {
             for (int j = 0; j < 9; j++) {
-                // 使用数字字符而不是字符串连接，提高性能
-                sb.append((char)('0' + piece[i][j]));
+                sb.append((char) ('0' + board[i][j]));
             }
         }
-        // 添加当前回合（谁走棋）
-        sb.append(IsRedGo ? 'R' : 'B');
+        sb.append(isRedGo ? 'R' : 'B');
         return sb.toString();
+    }
+
+    /**
+     * 棋盘被整体替换后（载入 FEN / 摆棋 / 拍照识别）重置所有由棋盘派生的状态。
+     *
+     * <p>构造 {@code ChessInfo} 时会按初始局面记录 positionHistory 并统计攻子数；
+     * 若只替换 piece 而不重置，会残留初始局面的哈希计数（导致提前判定三次重复）
+     * 与错误的攻子数量。此方法保留 IsRedGo / setting / IsSetupMode 等外部设定。</p>
+     */
+    public void resetDerivedState() {
+        synchronized (lock) {
+            if (positionHistory != null) {
+                positionHistory.clear();
+            }
+            recordCurrentPositionInternal();
+            calculateAttackPiecesInternal();
+
+            peaceRound = 0;
+            totalMoves = 0;
+            evalHistory.clear();
+            currentEvaluation = 0;
+
+            consecutiveCheckRed = 0;
+            consecutiveCheckBlack = 0;
+            lastMoveWasCheck = false;
+            consecutiveAttackRed = 0;
+            consecutiveAttackBlack = 0;
+            lastAttackedPiecePos = null;
+            lastAttackedPieceType = 0;
+            forbiddenMoveRed = 0;
+            forbiddenMoveBlack = 0;
+
+            IsChecked = false;
+            if (ret != null) ret.clear();
+            Select = new int[]{-1, -1};
+
+            suggestFromPos = null;
+            suggestToPos = null;
+            if (suggestMoves != null) suggestMoves.clear();
+            if (suggestMoveLabels != null) suggestMoveLabels.clear();
+            if (suggestMovesIsRed != null) suggestMovesIsRed.clear();
+            if (suggestMoveNotations != null) suggestMoveNotations.clear();
+            suggestDashedStepIdx = -1;
+
+            status = 1;
+            winner = 0;
+            forceVariation = false;
+        }
     }
     
     // 检查是否三次重复局面
@@ -692,6 +748,9 @@ public class ChessInfo implements Cloneable, Serializable {
         ChessInfo info;
         synchronized (lock) {
             info = (ChessInfo) super.clone();
+            // clone() 按引用复制 transient 的 lock，若不重建，克隆体会与原件共用同一把锁，
+            // 导致所有快照（InfoSet / 悔棋 / AI 临时局面）串行化，失去按对象加锁的意义。
+            info.lock = new Object();
             // 深拷贝棋盘
             info.piece = new int[10][9];
             for (int i = 0; i < 10; i++) {

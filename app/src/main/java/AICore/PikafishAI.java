@@ -6,6 +6,7 @@ import android.util.Log;
 import Info.ChessInfo;
 import Info.Pos;
 import ChessMove.Move;
+import top.nones.chessgame.FENHandler;
 import top.nones.chessgame.PvMActivity;
 import ChessMove.Rule;
 import Utils.LogUtils;
@@ -67,6 +68,13 @@ public class PikafishAI {
     private volatile Context context;
     private final java.util.concurrent.atomic.AtomicBoolean isSearching = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean shouldStop = new java.util.concurrent.atomic.AtomicBoolean(false);
+    /**
+     * 当前正在执行搜索的线程。close() 需要等它退出后才能 nativeCleanup，
+     * 否则搜索线程可能在引擎释放后继续调用 native（发送 stop、读取输出）。
+     */
+    private volatile Thread searchThread;
+    /** 上一次搜索是否走了降级路径（默认着法），供上层提示用户 */
+    public volatile boolean lastSearchDegraded = false;
     private final AtomicInteger currentDepth = new AtomicInteger(0);
     // 搜索代际：每次 interrupt() 递增，旧搜索检测到代际变化即退出
     private final AtomicInteger searchGeneration = new AtomicInteger(0);
@@ -187,7 +195,14 @@ public class PikafishAI {
 
     /** 获取预热实例; 未预热则立即创建(后台加载) */
     public static PikafishAI getInstance(Context context) {
-        if (sInstance == null) preload(context);
+        if (sInstance == null) {
+            preload(context);
+        } else if (!sInstance.initialized && !sInstance.initInProgress) {
+            // 实例存在但已被 close()（例如上一次对局结束时释放过）：自动重新初始化，
+            // 否则新 Activity 只会拿到一个“永久未初始化”的引擎，AI 首手要等到
+            // calculateAIMove 里 retryInitialize + waitForInit(8s) 才恢复。
+            sInstance.retryInitialize();
+        }
         return sInstance;
     }
 
@@ -239,6 +254,15 @@ public class PikafishAI {
             if (initInProgress) return;
         }
         new Thread(() -> initialize()).start();
+    }
+
+    /**
+     * 确保引擎已启动（未初始化则异步初始化，已在初始化中则忽略）。
+     * 供 Activity 启动流程使用：把“装载”放到进入对局时，而不是等到 AI 第一手棋时才装载。
+     */
+    public void ensureInitialized() {
+        if (initialized || initInProgress) return;
+        retryInitialize();
     }
 
     /** 单次初始化尝试，成功返回 true */
@@ -608,6 +632,13 @@ public class PikafishAI {
             LogUtils.w("PikafishAI", "库未加载，跳过命令: " + command);
             return;
         }
+        // nativeCleanup 之后引擎对象已释放，此时再写管道属于 use-after-free。
+        // close() 与搜索线程存在竞态窗口（搜索线程可能在 cleanup 后才发现代际变化并发送 stop），
+        // 这里用 nativeInited 做兜底，让迟到的命令变成 no-op。
+        if (!nativeInited) {
+            LogUtils.w("PikafishAI", "引擎未初始化，跳过命令: " + command);
+            return;
+        }
         nativeLock.lock();
         try {
             nativeSendCommand(command);
@@ -790,7 +821,7 @@ public class PikafishAI {
     public MoveWithScore getBestMoveWithScore(ChessInfo chessInfo) {
         if (!initialized) {
             LogUtils.e("PikafishAI", "AI 未初始化");
-            return new MoveWithScore(getDefaultMove(chessInfo), 0);
+            return fallbackMove(chessInfo);
         }
 
         // 获取搜索锁（等待快速评估等短期操作完成，最多等2秒）
@@ -800,21 +831,22 @@ public class PikafishAI {
             while (!searchLock.tryLock()) {
                 if (System.currentTimeMillis() - waitStart > 2000) {
                     LogUtils.e("PikafishAI", "等待搜索锁超时（2s），放弃本次搜索");
-                    return new MoveWithScore(getDefaultMove(chessInfo), 0);
+                    return fallbackMove(chessInfo);
                 }
                 try { Thread.sleep(50); } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return new MoveWithScore(getDefaultMove(chessInfo), 0);
+                    return fallbackMove(chessInfo);
                 }
             }
             LogUtils.i("PikafishAI", "搜索锁已获取（等待了" + (System.currentTimeMillis() - waitStart) + "ms）");
         }
 
         try {
+            searchThread = Thread.currentThread();
             // 等待初始化完成
             if (!waitForInit(10000)) {
                 LogUtils.e("PikafishAI", "等待引擎初始化超时");
-                return new MoveWithScore(getDefaultMove(chessInfo), 0);
+                return fallbackMove(chessInfo);
             }
             // 停止之前的搜索并清空残留输出
             stopPreviousSearch();
@@ -987,6 +1019,9 @@ public class PikafishAI {
         } catch (Exception e) {
             LogUtils.e("PikafishAI", "搜索异常: " + e.getMessage(), e);
         } finally {
+            if (searchThread == Thread.currentThread()) {
+                searchThread = null;
+            }
             isSearching.set(false);
             // 搜索结束后把真实最终深度刷新给 UI。
             // 否则界面只依赖每 1 秒一次的 DepthUpdateRunnable：当一次搜索在 1 秒内
@@ -999,7 +1034,7 @@ public class PikafishAI {
             searchLock.unlock();
         }
 
-        return new MoveWithScore(getDefaultMove(chessInfo), 0);
+        return fallbackMove(chessInfo);
     }
 
     /**
@@ -1406,16 +1441,35 @@ public class PikafishAI {
             }
             isSearching.set(false);
 
+            // 有界等待搜索线程退出，再释放 native 引擎。
+            // 否则搜索线程可能在本方法 nativeCleanup 之后才检测到代际变化并发送 stop
+            // （sendCommand 的 nativeInited 守卫是第二道兜底，但不能替代等待）。
+            Thread searching = searchThread;
+            if (searching != null && searching != Thread.currentThread()) {
+                try {
+                    searching.join(1500);
+                    if (searching.isAlive()) {
+                        LogUtils.w("PikafishAI", "搜索线程未能在 1.5s 内退出，继续关闭流程");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
             boolean engineQuitCleanly = false;
 
         try {
             // 1. 先发送 quit 命令，让引擎主动关闭 stdout 管道
-            //    这样 nativeReadLine 会返回 null（EOF），读取线程自然退出
-            sendCommand("quit");
+            //    这样 nativeReadLine 会返回 null（EOF），读取线程自然退出。
+            //    引擎本就未初始化时跳过 quit 与等待，避免无故多等一个超时周期。
+            long quitTimeoutMs = nativeInited ? ENGINE_QUIT_TIMEOUT_MS : 0;
+            if (nativeInited) {
+                sendCommand("quit");
+            }
 
             // 2. 等待读取线程检测到 EOF 并自然退出（带超时）
             long waitStart = System.currentTimeMillis();
-            while (System.currentTimeMillis() - waitStart < ENGINE_QUIT_TIMEOUT_MS) {
+            while (System.currentTimeMillis() - waitStart < quitTimeoutMs) {
                 if (readerExited) {
                     engineQuitCleanly = true;
                     LogUtils.i("PikafishAI", "引擎已正常退出（读取线程检测到 EOF）");
@@ -1465,58 +1519,66 @@ public class PikafishAI {
         } // synchronized (GLOBAL_INIT_LOCK)
     }
 
-    private void updateUIAfterSearch(int finalDepth) {
+    private void updateUIAfterSearch(final int finalDepth) {
         try {
-            PvMActivity activity = PvMActivity.getInstance();
-            if (activity != null && activity.roundView != null && activity.chessInfo != null) {
-                boolean isRed = activity.chessInfo.IsRedGo;
-                try {
-                    activity.roundView.setSearchDepth(finalDepth, isRed);
-                } catch (NoSuchMethodError e) {
-                    activity.roundView.setSearchDepth(finalDepth);
-                }
+            final PvMActivity activity = PvMActivity.getInstance();
+            if (activity == null) {
+                return;
             }
+            // 本方法在搜索线程的 finally 中调用。View 只能在主线程操作，
+            // 直接调用会抛 CalledFromWrongThreadException 并被 catch 吞掉，导致深度不刷新。
+            activity.runOnUiThread(() -> {
+                try {
+                    if (activity.isFinishing() || activity.isDestroyed()) {
+                        return;
+                    }
+                    if (activity.roundView == null || activity.chessInfo == null) {
+                        return;
+                    }
+                    boolean isRed = activity.chessInfo.IsRedGo;
+                    try {
+                        activity.roundView.setSearchDepth(finalDepth, isRed);
+                    } catch (NoSuchMethodError e) {
+                        activity.roundView.setSearchDepth(finalDepth);
+                    }
+                } catch (Exception e) {
+                    LogUtils.e("PikafishAI", "更新搜索深度失败: " + e.getMessage());
+                }
+            });
         } catch (Exception e) {
             LogUtils.e("PikafishAI", "更新搜索深度失败: " + e.getMessage());
         }
     }
 
-    // ========== FEN / UCI 转换（与原来一致）==========
+    // ========== FEN / UCI 转换 ==========
 
+    /**
+     * 生成喂给引擎的 FEN。
+     *
+     * <p>引擎侧约定与项目内部棋盘方向相反（内部 y=0 是红方底线，标准 FEN 从黑方底线开始写），
+     * 历史实现是把局面「上下镜像 + 红黑互换」后再交给引擎，配合 {@link #uciToMove} 里
+     * {@code y = 9 - rank} 的换算使用。这里保留该约定（引擎行为不变），但不再自己写一套
+     * 棋子/行列映射，而是构造镜像局面后复用 {@link FENHandler#generateFEN}，
+     * 保证全项目只有一份 FEN 编码实现。</p>
+     */
     private String boardToFEN(ChessInfo chessInfo) {
-        StringBuilder fen = new StringBuilder();
+        if (chessInfo == null || chessInfo.piece == null) {
+            return "";
+        }
+        ChessInfo mirrored = new ChessInfo();
         for (int y = 0; y < 10; y++) {
-            int emptyCount = 0;
             for (int x = 0; x < 9; x++) {
                 int piece = chessInfo.piece[y][x];
-                if (piece == 0) {
-                    emptyCount++;
-                } else {
-                    if (emptyCount > 0) {
-                        fen.append(emptyCount);
-                        emptyCount = 0;
-                    }
-                    fen.append(pieceToFEN(piece));
+                if (piece >= 8 && piece <= 14) {
+                    piece -= 7;          // 红 8~14 → 黑 1~7
+                } else if (piece >= 1 && piece <= 7) {
+                    piece += 7;          // 黑 1~7 → 红 8~14
                 }
+                mirrored.piece[9 - y][x] = piece;
             }
-            if (emptyCount > 0) fen.append(emptyCount);
-            if (y < 9) fen.append('/');
         }
-        fen.append(' ');
-        fen.append(chessInfo.IsRedGo ? 'b' : 'w');
-        fen.append(" - - 0 1");
-        return fen.toString();
-    }
-
-    private char pieceToFEN(int piece) {
-        switch (piece) {
-            case 1: return 'K'; case 2: return 'A'; case 3: return 'B';
-            case 4: return 'N'; case 5: return 'R'; case 6: return 'C';
-            case 7: return 'P'; case 8: return 'k'; case 9: return 'a';
-            case 10: return 'b'; case 11: return 'n'; case 12: return 'r';
-            case 13: return 'c'; case 14: return 'p';
-            default: return ' ';
-        }
+        mirrored.IsRedGo = !chessInfo.IsRedGo;
+        return new FENHandler().generateFEN(mirrored);
     }
 
     private Move uciToMove(String uci) {
@@ -1534,6 +1596,16 @@ public class PikafishAI {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * 搜索不可用时的降级着法（引擎未初始化 / 等待搜索锁超时）。
+     * 用标志位让上层可以提示用户“引擎繁忙”，避免静默走一步毫无棋力的棋。
+     */
+    private MoveWithScore fallbackMove(ChessInfo chessInfo) {
+        lastSearchDegraded = true;
+        LogUtils.w("PikafishAI", "搜索不可用，降级为默认着法（引擎繁忙或未初始化）");
+        return new MoveWithScore(getDefaultMove(chessInfo), 0);
     }
 
     private Move getDefaultMove(ChessInfo chessInfo) {

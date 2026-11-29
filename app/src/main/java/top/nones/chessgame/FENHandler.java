@@ -8,6 +8,7 @@ public class FENHandler {
     // 从FEN字符串生成ChessInfo
     public ChessInfo fenToChessInfo(String fen) {
         ChessInfo info = new ChessInfo();
+        boolean boardParsed = false;
         try {
             if (fen != null && !fen.isEmpty() && info.piece != null) {
                 // 简单的FEN解析实现
@@ -50,9 +51,15 @@ public class FENHandler {
                 if (parts.length > 1) {
                     info.IsRedGo = parts[1].equals("w");
                 }
+                boardParsed = true;
             }
         } catch (Exception e) {
             LogUtils.e("FENHandler", "解析FEN字符串失败", e);
+        }
+        if (boardParsed) {
+            // 棋盘被整体替换：重置 positionHistory / 攻子计数 / 回合与长将长捉等派生状态，
+            // 否则会残留初始局面的哈希计数，导致三次重复被提前判定。
+            info.resetDerivedState();
         }
         return info;
     }

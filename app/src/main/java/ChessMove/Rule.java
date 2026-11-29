@@ -14,6 +14,15 @@ public class Rule {
     private static final int BOARD_COLS = 9;
     private static final int BOARD_ROWS = 10;
 
+    // 方向/位移常量：PossibleMoves / isKingDanger 在每次走子、每次判断将军时都会调用，
+    // 原先在方法内 new int[][]{...}，属于热路径上的重复分配，这里提为只读常量复用。
+    private static final int[][] DIRECTIONS = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}}; // 上下左右
+    private static final int[][] ADVISOR_MOVES = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    private static final int[][] ELEPHANT_MOVES = {{2, 2}, {2, -2}, {-2, 2}, {-2, -2}};
+    private static final int[][] ELEPHANT_LEGS = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    private static final int[][] KNIGHT_MOVES = {{1, 2}, {1, -2}, {-1, 2}, {-1, -2}, {2, 1}, {2, -1}, {-2, 1}, {-2, -1}};
+    private static final int[][] KNIGHT_LEGS = {{0, 1}, {0, -1}, {0, 1}, {0, -1}, {1, 0}, {1, 0}, {-1, 0}, {-1, 0}};
+
     public static int[][] copyBoard(int[][] piece) {
         int[][] copy = new int[BOARD_ROWS][BOARD_COLS];
         for (int i = 0; i < BOARD_ROWS; i++) {
@@ -43,8 +52,8 @@ public class Rule {
             return ret;
         }
         
-        // 方向数组
-        int[][] directions = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}}; // 上下左右
+        // 方向数组（静态常量，避免热路径重复分配）
+        int[][] directions = DIRECTIONS;
         
         switch (PieceID) {
             case 1: // 黑将
@@ -69,7 +78,7 @@ public class Rule {
             case 9: // 红士
                 area = PieceID == 2 ? 2 : 4;
                 // 士的移动（斜着走）
-                int[][] advisorMoves = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+int[][] advisorMoves = ADVISOR_MOVES;
                 for (int[] move : advisorMoves) {
                     int toX = fromX + move[0];
                     int toY = fromY + move[1];
@@ -84,8 +93,8 @@ public class Rule {
                 int minArea = PieceID == 3 ? 1 : 3;
                 int maxArea = PieceID == 3 ? 2 : 4;
                 // 象的移动（田字）
-                int[][] elephantMoves = {{2, 2}, {2, -2}, {-2, 2}, {-2, -2}};
-                int[][] elephantLegs = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+                int[][] elephantMoves = ELEPHANT_MOVES;
+                int[][] elephantLegs = ELEPHANT_LEGS;
                 for (int i = 0; i < elephantMoves.length; i++) {
                     int[] move = elephantMoves[i];
                     int[] leg = elephantLegs[i];
@@ -103,8 +112,8 @@ public class Rule {
             case 4: // 黑马
             case 11: // 红马
                 // 马的移动（日字）
-                int[][] knightMoves = {{1, 2}, {1, -2}, {-1, 2}, {-1, -2}, {2, 1}, {2, -1}, {-2, 1}, {-2, -1}};
-                int[][] knightLegs = {{0, 1}, {0, -1}, {0, 1}, {0, -1}, {1, 0}, {1, 0}, {-1, 0}, {-1, 0}};
+                int[][] knightMoves = KNIGHT_MOVES;
+                int[][] knightLegs = KNIGHT_LEGS;
                 for (int i = 0; i < knightMoves.length; i++) {
                     int[] move = knightMoves[i];
                     int[] leg = knightLegs[i];

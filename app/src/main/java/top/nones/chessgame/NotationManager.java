@@ -377,7 +377,20 @@ public class NotationManager {
             if (activity.chessInfo != null) {
                 notation.embeddedEvalSeries = activity.chessInfo.getEvalSnapshot();
             }
-            
+
+            // 写入胜负结果：终局时由对局流程写入 chessInfo.winner（1=红胜 2=黑胜 0=和棋），
+            // 此前 PGN 的 Result 只从被加载的棋谱里反填，导致 PvM 赢棋后保存的棋谱结果恒为 "*"。
+            if (activity.chessInfo != null && activity.chessInfo.status == 2) {
+                int winner = activity.chessInfo.winner;
+                if (winner == 1) {
+                    notation.setResult("红胜");
+                } else if (winner == 2) {
+                    notation.setResult("黑胜");
+                } else {
+                    notation.setResult("和棋");
+                }
+            }
+
             // 生成棋谱内容
             String content = notation.toSaveContent();
             

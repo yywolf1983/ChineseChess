@@ -225,9 +225,15 @@ public class PvMActivityAI {
         java.util.List<Move> allPossibleMoves = new java.util.ArrayList<>(); // 存储所有可能的着法
         // 收集当前回合方所有合法着法，供强制变着时选择不同着法使用
         collectAllPossibleMoves(allPossibleMoves);
-        
+
+        // 重试总时限：每一轮重试都是一次完整搜索（depth + movetime），
+        // 若只限制次数，最坏情况会连续搜索 10 次（默认 3s → 30s）而无任何反馈。
+        int thinkSeconds = (this.activity != null && this.activity.setting != null)
+                ? Math.max(1, this.activity.setting.mLevel) : 3;
+        final long retryDeadline = System.currentTimeMillis() + Math.max(2500L, thinkSeconds * 2000L);
+
         // 始终使用 AI 计算，不随机选择着法
-        while (retryCount < maxRetryCount) {
+        while (retryCount < maxRetryCount && System.currentTimeMillis() < retryDeadline) {
             // 被外部中断时立即退出，避免中断后继续搜索
             if (aiInterrupted.get()) {
                 LogUtils.i("PvMActivityAI", "AI 被中断，退出搜索循环");
@@ -259,6 +265,19 @@ public class PvMActivityAI {
             
             move = moveWithScore.move;
             int score = moveWithScore.score;
+
+            // 引擎降级（等待搜索锁超时/未初始化）时给出可见提示，
+            // 否则用户只会看到 AI 突然走了一步毫无棋力的棋而毫无解释。
+            if (this.activity.pikafishAI != null && this.activity.pikafishAI.lastSearchDegraded) {
+                this.activity.pikafishAI.lastSearchDegraded = false;
+                LogUtils.w("PvMActivityAI", "AI 走子来自降级路径（引擎繁忙）");
+                this.activity.runOnUiThread(() -> {
+                    if (!this.activity.isFinishing() && !this.activity.isDestroyed()) {
+                        android.widget.Toast.makeText(this.activity,
+                                "引擎繁忙，已快速走一步", android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
             
             boolean isRedTurn = this.activity.chessInfo.IsRedGo;
             score = PvMActivity.normalizeScore(score, isRedTurn);
@@ -351,6 +370,16 @@ public class PvMActivityAI {
             }
         }
         
+        // 重试超时后若当前着法仍会走向三次重复，换一个未尝试过的合法着法，
+        // 避免“搜到时限仍在走重复着法”把对局拖死（旧逻辑此时只会原样返回重复着法）。
+        if (move != null && System.currentTimeMillis() >= retryDeadline && checkIfMoveLeadsToRepetition(move)) {
+            Move alternative = selectDifferentMove(allPossibleMoves, triedMoves);
+            if (alternative != null) {
+                LogUtils.i("PvMActivityAI", "重复局面重试超时，改用其他合法着法");
+                move = alternative;
+            }
+        }
+
         if (this.activity != null && this.activity.pikafishAI != null && this.activity.pikafishAI.isInitialized()) {
             this.activity.pikafishAI.interrupt();
         }
@@ -385,15 +414,10 @@ public class PvMActivityAI {
         // 切换回合
         boolean simulatedIsRedGo = !this.activity.chessInfo.IsRedGo;
         
-        // 生成模拟局面的哈希
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 10; i++) {
-            for (int j = 0; j < 9; j++) {
-                sb.append(simulatedBoard[i][j]);
-            }
-        }
-        sb.append(simulatedIsRedGo ? "R" : "B");
-        String simulatedHash = sb.toString();
+        // 生成模拟局面的哈希：必须与 ChessInfo.positionHistory 使用同一实现。
+        // 旧实现用 StringBuilder.append(int) 拼接（棋子 10~14 占 2 个字符），
+        // 与 positionHistory 的 1 字符/格编码永不相等，导致本检查恒为 false。
+        String simulatedHash = Info.ChessInfo.positionHashOf(simulatedBoard, simulatedIsRedGo);
         
         // 检查这个局面是否已经在历史中出现过
         Integer count = this.activity.chessInfo.positionHistory.get(simulatedHash);
@@ -549,14 +573,23 @@ public class PvMActivityAI {
             this.activity.refreshScoreCurve();
             this.activity.chessInfo.isMachine = true;
             
-            // 播放AI落子音效，将军优先
-            if (isCheck) {
-                playEffect(this.activity.checkMusic);
-            } else if (tmp != 0) {
-                playEffect(this.activity.captureMusic);
-            } else {
-                playEffect(this.activity.clickMusic);
-            }
+            // 播放AI落子音效，将军优先。
+            // MediaPlayer.start()/seekTo() 是同步调用，直接放在棋局锁内会延长临界区并阻塞
+            // 主线程读取棋盘；改为投递到主线程，锁释放后再播放，不影响任何判定结果。
+            final boolean soundIsCheck = isCheck;
+            final boolean soundIsCapture = tmp != 0;
+            this.activity.runOnUiThread(() -> {
+                if (this.activity == null) {
+                    return;
+                }
+                if (soundIsCheck) {
+                    playEffect(this.activity.checkMusic);
+                } else if (soundIsCapture) {
+                    playEffect(this.activity.captureMusic);
+                } else {
+                    playEffect(this.activity.clickMusic);
+                }
+            });
         
             // 记录AI着法历史
             String moveKey = fromPos.x + "," + fromPos.y + "->" + toPos.x + "," + toPos.y;

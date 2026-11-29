@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  备份规则：只备份用户资产（棋谱文件、对局设置），
+  不备份可重建的缓存与日志（日志在 getExternalFilesDir()/logs 下，长期使用会积累到数十 MB）。
+-->
+<full-backup-content>
+    <include domain="file" path="." />
+    <include domain="sharedpref" path="." />
+    <!-- 外部目录只含日志与拍照临时文件，全部排除 -->
+    <exclude domain="external" path="." />
+    <exclude domain="cache" path="." />
+</full-backup-content>

@@ -20,7 +20,9 @@ public class SaveInfo {
     private static Context context;
 
     public static void init(Context c) {
-        context = c;
+        // 只保留 Application Context：调用方传入的是 Activity，
+        // 静态持有 Activity 会在其存活期间阻止回收。
+        context = (c != null) ? c.getApplicationContext() : null;
     }
 
     public static boolean fileIsExists(String fileName) {
