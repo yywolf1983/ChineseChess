@@ -75,6 +75,9 @@ public class ChessRecognitionService {
     private OrtSession poseSession;    // pose模型
     private OrtSession clsSession;     // 分类模型
 
+    // YOLOv5 补子检测（TFLite，可选：加载失败不影响主流程）
+    private YoloPieceDetector yoloDetector;
+
     public ChessRecognitionService(Context context) {
         this.context = context;
     }
@@ -105,6 +108,15 @@ public class ChessRecognitionService {
 
             initialized = true;
             Log.d(TAG, "All ONNX models initialized successfully");
+
+            // 加载 YOLO 补子模型（可选：失败时降级为纯 ONNX，不影响主流程）
+            try {
+                yoloDetector = new YoloPieceDetector(context);
+                Log.d(TAG, "YOLO piece detector initialized");
+            } catch (Throwable t) {
+                Log.w(TAG, "YOLO detector unavailable, 补子 disabled: " + t.getMessage());
+                yoloDetector = null;
+            }
 
         } catch (Throwable t) {
             // 注意：必须捕获 Throwable 而非 Exception。native 库加载失败抛出的是
@@ -199,11 +211,51 @@ public class ChessRecognitionService {
 
             long endTime = System.currentTimeMillis();
             Log.d(TAG, "=== Recognition completed in " + (endTime - startTime) + "ms ===");
+
+            // YOLO 补子：ONNX 漏检的空格用 YOLO 低阈值检测回填（保守策略：仅补空，不覆盖）
+            if (yoloDetector != null && chessInfo != null) {
+                chessInfo = fuseWithYolo(chessInfo, bitmap, keypoints);
+            }
             return chessInfo;
 
         } catch (Exception e) {
             Log.e(TAG, "Recognition error: " + e.getMessage(), e);
             return createSimulatedChessInfo();
+        }
+    }
+
+    /**
+     * YOLO 补子融合：ONNX 分类结果为空、YOLO 检测有子（低阈值 0.25）的格子回填棋子。
+     * 仲裁策略：ONNX 有子则保持 ONNX（分类模型更准）；YOLO 仅补 ONNX 的空格，
+     * 避免 YOLO 泛化弱导致的误检覆盖正确结果。
+     */
+    private ChessInfo fuseWithYolo(ChessInfo chessInfo, Bitmap bitmap, float[][] keypoints) {
+        try {
+            long t0 = System.currentTimeMillis();
+            int[][] yoloGrid = yoloDetector.detectPieces(bitmap, keypoints, 0.25);
+            long t1 = System.currentTimeMillis();
+            if (yoloGrid == null) {
+                Log.d(TAG, "YOLO 补子: mapping failed, skipped (" + (t1 - t0) + "ms)");
+                return chessInfo;
+            }
+
+            int filled = 0;
+            for (int row = 0; row < 10; row++) {
+                for (int col = 0; col < 9; col++) {
+                    int yoloPiece = yoloGrid[row][col];
+                    if (yoloPiece <= 0) continue;
+                    int appY = 9 - row;   // row0=画面顶部=黑方 -> app y=0=红方底
+                    if (chessInfo.piece[appY][col] == 0) {
+                        chessInfo.piece[appY][col] = yoloPiece;
+                        filled++;
+                    }
+                }
+            }
+            Log.d(TAG, "YOLO 补子: filled=" + filled + " (" + (t1 - t0) + "ms)");
+            return chessInfo;
+        } catch (Exception e) {
+            Log.w(TAG, "YOLO 补子 failed: " + e.getMessage());
+            return chessInfo;
         }
     }
 
@@ -907,6 +959,7 @@ public class ChessRecognitionService {
         initialized = false;
         if (poseSession != null) { try { poseSession.close(); } catch (OrtException e) {} poseSession = null; }
         if (clsSession != null) { try { clsSession.close(); } catch (OrtException e) {} clsSession = null; }
+        if (yoloDetector != null) { yoloDetector.close(); yoloDetector = null; }
         if (ortEnv != null) { try { ortEnv.close(); } catch (Exception e) {} ortEnv = null; }
         Log.d(TAG, "Resources released");
     }
